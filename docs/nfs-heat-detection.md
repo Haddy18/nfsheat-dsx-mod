@@ -25,8 +25,8 @@ offsets from `E` are:
 
 NFS Heat has no slip ratio field (`WheelSlip0=0`). The plugin derives it as
 `(wheel[i] * 0.36 - speed) / max(|speed|, 1.0)`, with a wheel radius of 0.36 m.
-`Chain` holds the 16 pointer chains that resolved in a new game session (see
-`tools/work/chains-keep.json`); the first one that resolves wins.
+`Chain` holds the 16 pointer chains that resolved in a new game session; the
+first one that resolves wins.
 
 ## Known NFS Heat anchors
 
