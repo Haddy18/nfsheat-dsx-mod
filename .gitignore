@@ -1,0 +1,12 @@
+build/
+dist/
+*.exe
+*.asi
+*.o
+*.zip
+*.log
+__pycache__/
+*.pyc
+.freebuff/
+.tmp/
+tools/work/
