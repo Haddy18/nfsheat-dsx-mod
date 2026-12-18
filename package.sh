@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION="${1:-0.1.0}"
+VERSION="${1:-0.2.0}"
 DIST="dist"
 NAME="nfsheat-dsx-$VERSION"
 OUT="$DIST/$NAME.zip"

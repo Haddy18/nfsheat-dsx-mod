@@ -29,7 +29,7 @@
 #include "dsx_queue.h"
 
 #ifndef NFSDST_VERSION
-#define NFSDST_VERSION "0.1.0"
+#define NFSDST_VERSION "0.2.0"
 #endif
 
 namespace {
@@ -92,16 +92,45 @@ struct Config {
     int rumbleAbs = 60;
     int rumbleShift = 35;
     int rumbleEngine = 10;
+    // lightbar (R,G,B 0-255)
+    int lightbar = 1;             // 1 = set the lightbar colour
+    int lightbarBrightness = 120; // 0-255, scales the colour
+    int lightIdle[3] = {0, 60, 140};
+    int lightAccelLow[3] = {0, 200, 80};    // low RPM
+    int lightAccelMid[3] = {255, 200, 0};   // mid RPM
+    int lightAccelHigh[3] = {255, 0, 0};    // high RPM
+    int lightBrake[3] = {220, 40, 30};
+    int lightLimiter[3] = {255, 0, 0};      // at the rev limiter
+    int lightLimiterBlink[3] = {255, 255, 255};
+    int limiterBlink = 1;
+    int limiterBlinkHz = 8;                 // 1-30
     // misc
     int updateHz = 60;
     int logTelemetry = 0;
 };
 Config g_cfg;
 
+int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
 int ini(const wchar_t* sec, const wchar_t* key, int def) {
     wchar_t path[MAX_PATH];
     swprintf(path, MAX_PATH, L"%lsNFSHeatDualSenseTriggers.ini", g_dir);
     return (int)GetPrivateProfileIntW(sec, key, def, path);
+}
+
+// Read "R,G,B" from the ini; leave the default in place if the line is missing or bad.
+void iniColor(const wchar_t* sec, const wchar_t* key, int (&rgb)[3]) {
+    wchar_t path[MAX_PATH], def[32], buf[64];
+    swprintf(path, MAX_PATH, L"%lsNFSHeatDualSenseTriggers.ini", g_dir);
+    swprintf(def, 32, L"%d,%d,%d", rgb[0], rgb[1], rgb[2]);
+    GetPrivateProfileStringW(sec, key, def, buf, 64, path);
+    int r = 0, g = 0, b = 0;
+    wchar_t tail[16];
+    if (swscanf(buf, L" %d , %d , %d %15ls", &r, &g, &b, tail) == 3) {
+        rgb[0] = clampi(r, 0, 255);
+        rgb[1] = clampi(g, 0, 255);
+        rgb[2] = clampi(b, 0, 255);
+    }
 }
 
 void loadConfig() {
@@ -146,6 +175,17 @@ void loadConfig() {
     c.rumbleAbs = ini(L"Rumble", L"AbsPercent", c.rumbleAbs);
     c.rumbleShift = ini(L"Rumble", L"ShiftPercent", c.rumbleShift);
     c.rumbleEngine = ini(L"Rumble", L"EnginePercent", c.rumbleEngine);
+    c.lightbar = ini(L"Lightbar", L"Enabled", c.lightbar);
+    c.lightbarBrightness = clampi(ini(L"Lightbar", L"Brightness", c.lightbarBrightness), 0, 255);
+    iniColor(L"Lightbar", L"IdleColor", c.lightIdle);
+    iniColor(L"Lightbar", L"AccelLowColor", c.lightAccelLow);
+    iniColor(L"Lightbar", L"AccelMidColor", c.lightAccelMid);
+    iniColor(L"Lightbar", L"AccelHighColor", c.lightAccelHigh);
+    iniColor(L"Lightbar", L"BrakeColor", c.lightBrake);
+    iniColor(L"Lightbar", L"LimiterColor", c.lightLimiter);
+    iniColor(L"Lightbar", L"LimiterBlinkColor", c.lightLimiterBlink);
+    c.limiterBlink = ini(L"Lightbar", L"LimiterBlink", c.limiterBlink);
+    c.limiterBlinkHz = clampi(ini(L"Lightbar", L"LimiterBlinkHz", c.limiterBlinkHz), 1, 30);
 }
 
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -154,8 +194,6 @@ float mapf(float v, float a, float b, float c, float d) {
     if (b == a) return d;
     return c + (d - c) * clampf((v - a) / (b - a), 0.f, 1.f);
 }
-
-int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 // ---------------------------------------------------------------- trigger effects
 // Same 11-byte effect blocks as the original mod; converted to DSX trigger
@@ -224,6 +262,9 @@ Effect effVibration(int position, int amplitude, int hz) {
 //     mode 21 = FEEDBACK: [start zone 0-9, strength 0-8]
 //     mode 23 = VIBRATION: [start zone 0-9, amplitude 0-8, frequency 1-255]
 //   Rumble (type 9): [controller, large motor 0-255, small motor 0-255, duration ms]
+//   Haptics (type 10): [controller, waveform, frequency, ..., intensity, duration]
+//   RGBUpdate (type 2): [controller, red, green, blue, brightness] lightbar colour
+//   ResetToUserSettings (type 7): [controller] back to the DSX profile
 #define DSX_MOD_ID "nfsheat-dsx"
 
 struct DsxTrigger {
@@ -342,8 +383,20 @@ void dsx_send(const char* json) {
     }
 }
 
+struct Light {
+    bool managed = false;   // 1 = the .ini enables the lightbar
+    bool on = false;        // false = leave the DSX profile
+    uint8_t r = 0, g = 0, b = 0, brightness = 0;
+    bool operator==(const Light& o) const {
+        return managed == o.managed && on == o.on && r == o.r && g == o.g && b == o.b &&
+               brightness == o.brightness;
+    }
+    bool operator!=(const Light& o) const { return !(*this == o); }
+};
+
 void sendState(const Effect& r2, const Effect& l2, bool withRumble,
-               uint8_t motorLeft, uint8_t motorRight) {
+               uint8_t motorLeft, uint8_t motorRight,
+               const Light& light, bool resetLight) {
     DsxTrigger right = toDsx(r2);
     DsxTrigger left = toDsx(l2);
     char packet[384];
@@ -360,6 +413,18 @@ void sendState(const Effect& r2, const Effect& l2, bool withRumble,
     for (int i = 0; i < left.count && used > 0 && used < (int)sizeof(packet) - 8; ++i)
         used += snprintf(packet + used, sizeof(packet) - used, ",%d", left.values[i]);
     used += snprintf(packet + used, sizeof(packet) - used, "]}");
+    if (light.managed) {
+        if (light.on) {
+            // Lightbar colour: [controller, red, green, blue, brightness].
+            used += snprintf(packet + used, sizeof(packet) - used,
+                             ",{\"Type\":2,\"Parameters\":[0,%d,%d,%d,%d]}",
+                             (int)light.r, (int)light.g, (int)light.b, (int)light.brightness);
+        } else if (resetLight) {
+            // Back to the DSX profile when the mod leaves gameplay.
+            used += snprintf(packet + used, sizeof(packet) - used,
+                             ",{\"Type\":7,\"Parameters\":[0]}");
+        }
+    }
     if (withRumble) {
         // 1500 ms lease; the worker resends on change and every second.
         // A pad with haptics (DualSense) gets Haptics (type 10, sine 80 Hz);
@@ -533,7 +598,7 @@ struct Latch {
 };
 
 struct State {
-    Latch spin, lock, limiter;
+    Latch spin, lock, limiter, accelLatch;
     float spinK = 0, lockK = 0;             // smoothed effect intensities 0..1
     bool init = false;
     uint32_t lastGear = 1;
@@ -551,7 +616,9 @@ struct State {
 struct Output {
     Effect r2, l2;
     uint8_t motorLeft = 0, motorRight = 0;
+    Light light;
     const char* why = "";
+    const char* lightName = "";
 };
 
 void computeEffects(const Telemetry& t, State& s, Output& o) {
@@ -560,6 +627,27 @@ void computeEffects(const Telemetry& t, State& s, Output& o) {
     o.r2 = effOff();
     o.l2 = effOff();
     o.motorLeft = o.motorRight = 0;
+    o.light = Light{};
+    o.light.managed = c.lightbar != 0;
+    o.light.brightness = (uint8_t)clampi(c.lightbarBrightness, 0, 255);
+    o.lightName = "reset";
+    // Round each channel to a multiple of 4 so small RPM changes do not flood DSX.
+    auto setLightRgb = [&](float r, float g, float b, const char* name) {
+        auto q = [](float v) {
+            int n = (int)std::lround(v);
+            n = clampi(n, 0, 255);
+            n = ((n + 2) / 4) * 4;
+            return (uint8_t)clampi(n, 0, 255);
+        };
+        o.light.on = true;
+        o.light.r = q(r);
+        o.light.g = q(g);
+        o.light.b = q(b);
+        o.lightName = name;
+    };
+    auto setLight = [&](const int (&rgb)[3], const char* name) {
+        setLightRgb((float)rgb[0], (float)rgb[1], (float)rgb[2], name);
+    };
 
     float dt = s.init ? (float)(now - s.lastTick) / 1000.f : 0.f;
     float speed = std::fabs(t.speed);
@@ -606,8 +694,9 @@ void computeEffects(const Telemetry& t, State& s, Output& o) {
         s.thrRes = s.brkRes = 0;
         s.thrLevel = s.brkLevel = 0;
         s.spinK = s.lockK = 0;
-        s.spin = s.lock = s.limiter = Latch{};
+        s.spin = s.lock = s.limiter = s.accelLatch = Latch{};
         o.why = frozen ? "paused" : "idle";
+        if (!frozen && c.lightbar) setLight(c.lightIdle, "idle");
         return;
     }
 
@@ -631,8 +720,10 @@ void computeEffects(const Telemetry& t, State& s, Output& o) {
         s.spin.update(t.throttle > 0.2f && maxSpin > spinT, t.throttle > 0.1f && maxSpin > spinT * 0.5f, now, c.effectHoldMs);
     bool locking = c.brakeLock &&
         s.lock.update(speed > 3.f && s.accel < -1.f && maxLock > lockT, speed > 2.f && maxLock > lockT * 0.5f, now, c.effectHoldMs);
-    bool limiter = c.revLimiter &&
-        s.limiter.update(t.rpm >= limitT && t.throttle > 0.5f, t.rpm >= limitT * 0.96f && t.throttle > 0.3f, now, c.effectHoldMs);
+    bool limiter = s.limiter.update(t.rpm >= limitT && t.throttle > 0.5f, t.rpm >= limitT * 0.96f && t.throttle > 0.3f,
+                                    now, c.effectHoldMs);
+    bool accelerating = s.accelLatch.update(t.throttle > 0.1f || accelFwd > 1.0f,
+                                            t.throttle > 0.05f || accelFwd > 0.5f, now, c.effectHoldMs);
 
     // intensities glide instead of jumping
     s.spinK += 0.15f * ((spinning ? mapf(maxSpin, spinT, 1.f, 0.f, 1.f) : 0.f) - s.spinK);
@@ -650,7 +741,7 @@ void computeEffects(const Telemetry& t, State& s, Output& o) {
         int hz = c.wheelspinMinHz + (int)std::lround(s.spinK * 2.f) * (c.wheelspinMaxHz - c.wheelspinMinHz) / 2;
         o.r2 = effVibration(2, amp, hz);
         o.why = "wheelspin";
-    } else if (limiter) {
+    } else if (c.revLimiter && limiter) {
         o.r2 = effVibration(4, c.revLimiterStrength, c.revLimiterHz);
         o.why = "limiter";
     } else {
@@ -691,6 +782,42 @@ void computeEffects(const Telemetry& t, State& s, Output& o) {
         o.motorLeft = (uint8_t)clampf(left * master * 255.f, 0.f, 255.f);
         o.motorRight = (uint8_t)clampf(right * master * 255.f, 0.f, 255.f);
     }
+
+    // --- lightbar colour ---------------------------------------------------------
+    if (c.lightbar) {
+        if (limiter) {
+            // At the cut: blink between the limiter colour and the blink colour.
+            bool bright = true;
+            if (c.limiterBlink) {
+                ULONGLONG period = (ULONGLONG)(1000 / clampi(c.limiterBlinkHz, 1, 30));
+                if (period < 2) period = 2;
+                bright = ((now % period) * 2) < period;
+            }
+            if (bright) setLight(c.lightLimiter, "limiter");
+            else setLight(c.lightLimiterBlink, "limiter");
+        } else if (locking || decel > 1.0f) {
+            setLight(c.lightBrake, "brake");
+        } else if (accelerating) {
+            // Green at idle -> yellow at mid RPM -> red at the redline.
+            float u = clampf((t.rpm - t.idle) / std::fmax(1.f, t.redline - t.idle), 0.f, 1.f);
+            const int *lo = c.lightAccelLow, *mid = c.lightAccelMid, *hi = c.lightAccelHigh;
+            float r, g, b;
+            if (u <= 0.5f) {
+                float k = u * 2.f;
+                r = lo[0] + (mid[0] - lo[0]) * k;
+                g = lo[1] + (mid[1] - lo[1]) * k;
+                b = lo[2] + (mid[2] - lo[2]) * k;
+            } else {
+                float k = (u - 0.5f) * 2.f;
+                r = mid[0] + (hi[0] - mid[0]) * k;
+                g = mid[1] + (hi[1] - mid[1]) * k;
+                b = mid[2] + (hi[2] - mid[2]) * k;
+            }
+            setLightRgb(r, g, b, "accel");
+        } else {
+            setLight(c.lightIdle, "idle");
+        }
+    }
 }
 
 // ---------------------------------------------------------------- worker
@@ -717,6 +844,11 @@ DWORD WINAPI worker(LPVOID) {
     State st;
     Effect curR2 = effOff(), curL2 = effOff();
     uint8_t curML = 0, curMR = 0;
+    Light curLight;
+    curLight.managed = g_cfg.lightbar != 0;
+    curLight.brightness = (uint8_t)clampi(g_cfg.lightbarBrightness, 0, 255);
+    ULONGLONG lastLightSend = 0;
+    std::string lastLightName = "reset";
     const char* lastWhy = "";
     bool haveCar = false, sentOnce = false;
     uintptr_t block = 0;
@@ -753,6 +885,9 @@ DWORD WINAPI worker(LPVOID) {
         out.r2 = effOff();
         out.l2 = effOff();
         out.why = "no car";
+        out.light.managed = g_cfg.lightbar != 0;
+        out.light.brightness = (uint8_t)clampi(g_cfg.lightbarBrightness, 0, 255);
+        out.lightName = "reset";
         if (ok) computeEffects(t, st, out);
         if (strcmp(out.why, lastWhy) != 0 && (!strcmp(out.why, "idle") || !strcmp(out.why, "paused") ||
                                                !strcmp(out.why, "no car") || !strcmp(lastWhy, "idle") ||
@@ -763,24 +898,45 @@ DWORD WINAPI worker(LPVOID) {
 
         if (g_cfg.logTelemetry && ok && now - lastTelemetryLog > 500) {
             lastTelemetryLog = now;
-            logf("%-9s %3.0f km/h rpm %4.0f/%4.0f gear %u thr %.2f acc %+5.1f slip %+.2f %+.2f %+.2f %+.2f -> R2 %02X/%u L2 %02X/%u rumble %u/%u",
+            logf("%-9s %3.0f km/h rpm %4.0f/%4.0f gear %u thr %.2f acc %+5.1f slip %+.2f %+.2f %+.2f %+.2f -> R2 %02X/%u L2 %02X/%u rumble %u/%u light %s",
                  out.why, t.speed * 3.6f, t.rpm, t.redline, t.gear, t.throttle, st.accel,
                  t.slip[0], t.slip[1], t.slip[2], t.slip[3], out.r2.b[0], out.r2.b[3], out.l2.b[0], out.l2.b[3],
-                 out.motorLeft, out.motorRight);
+                 out.motorLeft, out.motorRight, out.lightName);
         }
 
-        // send on change, plus a keep-alive every second (DSX drops mod
-        // changes 60 s after the last valid packet)
-        bool changed = out.r2 != curR2 || out.l2 != curL2 || out.motorLeft != curML || out.motorRight != curMR;
-        // DSX limits haptics and rumble changes to one every 20 ms per mod.
+        if (out.light.managed && lastLightName != out.lightName) {
+            lastLightName = out.lightName;
+            if (out.light.on)
+                logf("lightbar: %s (%d,%d,%d) brightness %d", out.lightName, out.light.r, out.light.g, out.light.b,
+                     out.light.brightness);
+            else
+                logf("lightbar: reset to DSX profile");
+        }
+
+        // Send on change, plus a keep-alive every second (DSX drops mod
+        // changes 60 s after the last valid packet). Trigger and rumble
+        // changes may go every 20 ms; the lightbar colour changes at most
+        // every 33 ms (30 Hz) so the RPM gradient stays smooth.
+        const ULONGLONG kLightMinMs = 33;
+        bool hardChanged = out.r2 != curR2 || out.l2 != curL2 || out.motorLeft != curML || out.motorRight != curMR;
+        bool lightChanged = out.light != curLight;
         bool due = !sentOnce || now - lastSend > 1000;
-        if (g_queue && (due || (changed && now - lastSend >= 20))) {
-            sendState(out.r2, out.l2, g_cfg.rumble != 0, out.motorLeft, out.motorRight);
+        bool hardDue = hardChanged && now - lastSend >= 20;
+        bool lightDue = lightChanged && now - lastLightSend >= kLightMinMs;
+        if (g_queue && (due || hardDue || lightDue)) {
+            bool takeLight = due || !lightChanged || lightDue;
+            const Light& sentLight = takeLight ? out.light : curLight;
+            bool resetLight = takeLight && lightChanged && out.light.managed && !out.light.on;
+            sendState(out.r2, out.l2, g_cfg.rumble != 0, out.motorLeft, out.motorRight, sentLight, resetLight);
             if (!sentOnce) logf("first DSX packet sent");
             curR2 = out.r2;
             curL2 = out.l2;
             curML = out.motorLeft;
             curMR = out.motorRight;
+            if (takeLight) {
+                curLight = out.light;
+                lastLightSend = now;
+            }
             lastSend = now;
             sentOnce = true;
         }
