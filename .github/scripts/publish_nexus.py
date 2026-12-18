@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Upload the GitHub releases missing on Nexus Mods, oldest first.
+"""Publish GitHub releases to Nexus Mods, one main mod file per release.
 
-Reads the repository's published releases from the GitHub API and the versions
-already on the Nexus Mods mod file from the v3 API. Every release with a .zip
-asset whose version is not on Nexus Mods is uploaded, so a new release is
-published and an older missing one is backfilled on the next run.
+Reads the repository's published releases from the GitHub API and the mod files
+already on the Nexus Mods mod from the v3 API. Every release with a .zip asset
+whose version is not a main file on Nexus Mods is uploaded as a new main mod
+file, oldest first, so a new release is published and an older missing one is
+backfilled on the next run. Missing changelog entries are added too.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -21,6 +23,8 @@ import urllib.request
 GITHUB_API = "https://api.github.com"
 NEXUS_API = "https://api.nexusmods.com/v3"
 USER_AGENT = "Haddy18-nexus-release-sync"
+NAME_MAX = 50
+VERSION_MAX = 50
 
 
 def fail(message: str) -> None:
@@ -72,7 +76,54 @@ def list_releases(token: str, repo: str) -> list[dict]:
 
 def normalise(version: str | None) -> str:
     version = (version or "").strip()
-    return version[1:] if version[:1] in ("v", "V") else version
+    if version[:1] in ("v", "V"):
+        version = version[1:]
+    version = re.sub(r"[^A-Za-z0-9.-]+", "-", version).strip("-")
+    return version[:VERSION_MAX]
+
+
+def display_name(release: dict, version: str) -> str:
+    raw = (release.get("name") or release.get("tag_name") or f"Release {version}").strip()
+    cleaned = re.sub(r"[^A-Za-z0-9 _'().-]+", " ", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        cleaned = f"Release {version}"
+    return cleaned[:NAME_MAX].strip()
+
+
+def main_versions(api_key: str, mod_id: str) -> set[str]:
+    """Versions that are visible as Main files on the Nexus Mods page."""
+    found: set[str] = set()
+    mod_files = nexus(api_key, "GET", f"/mods/{mod_id}/files").get("data", {}).get("mod_files") or []
+    for mod_file in mod_files:
+        if not mod_file.get("is_active"):
+            continue
+        versions = nexus(api_key, "GET", f"/mod-files/{mod_file['id']}/versions").get("data", {}).get("versions") or []
+        for version in versions:
+            if version.get("category") == "main":
+                found.add(normalise(version.get("version")))
+    return found
+
+
+def changelog_versions(api_key: str, mod_id: str) -> set[str]:
+    found: set[str] = set()
+    page = 1
+    while True:
+        response = nexus(api_key, "GET", f"/mods/{mod_id}/changelogs?page={page}&page_size=100")
+        data = response.get("data") or []
+        for entry in data:
+            if entry.get("entries"):
+                found.add(normalise(entry.get("version")))
+        meta = response.get("meta") or {}
+        try:
+            total = int(meta.get("total_count") or 0)
+            size = int(meta.get("page_size") or 100)
+        except (TypeError, ValueError):
+            break
+        if page * size >= total:
+            break
+        page += 1
+    return found
 
 
 def upload_file(api_key: str, file_path: str, filename: str) -> str:
@@ -123,10 +174,21 @@ def upload_file(api_key: str, file_path: str, filename: str) -> str:
     raise RuntimeError(f"upload {upload_id} did not become available")
 
 
-def publish(api_key: str, token: str, repo: str, file_id: str, mod_id: str, release: dict) -> None:
+def add_changelog(api_key: str, mod_id: str, release: dict, version: str, existing: set[str]) -> None:
+    body = (release.get("body") or "").strip()
+    if not body or version in existing:
+        return
+    nexus(api_key, "POST", f"/mods/{mod_id}/changelogs", {
+        "version": version,
+        "changelog": body,
+    })
+    existing.add(version)
+    print(f"changelog added for version {version}")
+
+
+def publish(api_key: str, token: str, repo: str, mod_id: str, release: dict, latest: bool) -> None:
     version = normalise(release.get("tag_name"))
-    display_name = (release.get("name") or release.get("tag_name") or version).strip()
-    changelog = (release.get("body") or "").strip()
+    name = display_name(release, version)
     asset = next(a for a in release["assets"] if (a.get("name") or "").lower().endswith(".zip"))
 
     workdir = tempfile.mkdtemp(prefix="nexus-release-")
@@ -139,24 +201,17 @@ def publish(api_key: str, token: str, repo: str, file_id: str, mod_id: str, rele
 
         upload_id = upload_file(api_key, file_path, asset["name"])
 
-        nexus(api_key, "POST", f"/mod-files/{file_id}/versions", {
+        nexus(api_key, "POST", "/mod-files", {
             "upload_id": upload_id,
-            "name": display_name,
+            "mod_id": mod_id,
+            "name": name,
             "version": version,
             "file_category": "main",
-            "archive_existing_file": True,
-            "primary_mod_manager_download": True,
+            "primary_mod_manager_download": latest,
             "allow_mod_manager_download": True,
-            "update_mod_version": True,
+            "update_mod_version": latest,
         })
-        print(f"published version {version} ({display_name}) on Nexus Mods file {file_id}")
-
-        if changelog and mod_id:
-            nexus(api_key, "POST", f"/mods/{mod_id}/changelogs", {
-                "version": version,
-                "changelog": changelog,
-            })
-            print(f"changelog added for version {version}")
+        print(f"published version {version} ({name}) as a new main file on Nexus Mods mod {mod_id}")
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
@@ -164,45 +219,58 @@ def publish(api_key: str, token: str, repo: str, file_id: str, mod_id: str, rele
 def main() -> None:
     dry_run = "--dry-run" in sys.argv or os.environ.get("DRY_RUN", "").strip().lower() == "true"
     api_key = os.environ.get("NEXUSMODS_API_KEY", "").strip()
-    file_id = os.environ.get("NEXUSMODS_FILE_ID", "").strip()
     mod_id = os.environ.get("NEXUSMODS_MOD_ID", "").strip()
     repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
     token = (os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
 
     missing = [name for name, value in (
         ("NEXUSMODS_API_KEY", api_key),
-        ("NEXUSMODS_FILE_ID", file_id),
+        ("NEXUSMODS_MOD_ID", mod_id),
         ("GITHUB_REPOSITORY", repo),
         ("GH_TOKEN", token),
     ) if not value]
     if missing:
         fail("Missing required setting(s): " + ", ".join(missing))
 
-    versions = nexus(api_key, "GET", f"/mod-files/{file_id}/versions").get("data", {}).get("versions") or []
-    existing = {normalise(v.get("version")) for v in versions}
-    print(f"Nexus Mods file {file_id} has {len(existing)} version(s): {', '.join(sorted(existing)) or '-'}")
-
     releases = [r for r in list_releases(token, repo) if not r.get("draft") and not r.get("prerelease")]
     releases.sort(key=lambda r: r.get("published_at") or r.get("created_at") or "")
+    releases = [r for r in releases if normalise(r.get("tag_name"))]
+    latest_version = normalise(releases[-1].get("tag_name")) if releases else ""
 
-    pending = [r for r in releases if normalise(r.get("tag_name")) and normalise(r.get("tag_name")) not in existing]
+    existing = main_versions(api_key, mod_id)
+    print(f"Nexus Mods mod {mod_id} has {len(existing)} main file(s): {', '.join(sorted(existing)) or '-'}")
+
+    pending = [r for r in releases if normalise(r.get("tag_name")) not in existing]
     if not pending:
-        print("Nothing to upload: every published release is already on Nexus Mods.")
-        return
-
+        print("No missing releases: every published release is a main file on Nexus Mods.")
     for release in pending:
         tag = release.get("tag_name")
+        version = normalise(tag)
         if dry_run:
-            print(f"would upload {tag} (dry run)")
+            print(f"would upload {tag} as a new main file")
             continue
         if not any((a.get("name") or "").lower().endswith(".zip") for a in release.get("assets", [])):
             print(f"::warning::Release {tag} has no .zip asset; skipping")
             continue
         try:
-            publish(api_key, token, repo, file_id, mod_id, release)
+            publish(api_key, token, repo, mod_id, release, latest=(version == latest_version))
         except Exception as exc:  # noqa: BLE001
             fail(f"Release {tag}: {exc}")
-        existing.add(normalise(tag))
+        existing.add(version)
+
+    changelogs = changelog_versions(api_key, mod_id)
+    for release in releases:
+        version = normalise(release.get("tag_name"))
+        if version not in existing:
+            continue
+        if dry_run:
+            if (release.get("body") or "").strip() and version not in changelogs:
+                print(f"would add changelog for {version}")
+            continue
+        try:
+            add_changelog(api_key, mod_id, release, version, changelogs)
+        except Exception as exc:  # noqa: BLE001
+            print(f"::warning::changelog for {version} failed: {exc}")
 
     if dry_run:
         print("Dry run: no uploads made.")
