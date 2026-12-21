@@ -29,7 +29,7 @@
 #include "dsx_queue.h"
 
 #ifndef NFSDST_VERSION
-#define NFSDST_VERSION "0.2.0"
+#define NFSDST_VERSION "0.3.0"
 #endif
 
 namespace {
@@ -92,6 +92,7 @@ struct Config {
     int rumbleAbs = 60;
     int rumbleShift = 35;
     int rumbleEngine = 10;
+    int hapticsPercent = 60;      // % scale when the rumble motors become DSX haptics
     // lightbar (R,G,B 0-255)
     int lightbar = 1;             // 1 = set the lightbar colour
     int lightbarBrightness = 120; // 0-255, scales the colour
@@ -175,6 +176,7 @@ void loadConfig() {
     c.rumbleAbs = ini(L"Rumble", L"AbsPercent", c.rumbleAbs);
     c.rumbleShift = ini(L"Rumble", L"ShiftPercent", c.rumbleShift);
     c.rumbleEngine = ini(L"Rumble", L"EnginePercent", c.rumbleEngine);
+    c.hapticsPercent = clampi(ini(L"Rumble", L"HapticsPercent", c.hapticsPercent), 0, 200);
     c.lightbar = ini(L"Lightbar", L"Enabled", c.lightbar);
     c.lightbarBrightness = clampi(ini(L"Lightbar", L"Brightness", c.lightbarBrightness), 0, 255);
     iniColor(L"Lightbar", L"IdleColor", c.lightIdle);
@@ -436,6 +438,11 @@ void sendState(const Effect& r2, const Effect& l2, bool withRumble,
                              (int)motorLeft, (int)motorRight);
         } else {
             int intensity = motorLeft > motorRight ? motorLeft : motorRight;
+            // Softer conversion from the 0-255 rumble motors to DSX haptics:
+            // the square curve keeps small effects subtle, then HapticsPercent
+            // scales the result.
+            intensity = (int)((long long)intensity * intensity / 255);
+            intensity = clampi(intensity * g_cfg.hapticsPercent / 100, 0, 255);
             used += snprintf(packet + used, sizeof(packet) - used,
                              ",{\"Type\":10,\"Parameters\":[0,1,0,80,%d,1500]}",
                              intensity);
@@ -469,6 +476,7 @@ struct TelemetryMap {
     int chainLen[kMaxChains] = {};
     int count = 0;
     int offRpm = 0, offSpeed = 0, offIdle = 0, offRedline = 0, offGear = 0, offThrottle = 0;
+    int offBrake = 0;
     int offWheel0 = 0, offSlip0 = 0, wheelStride = 0;
 };
 TelemetryMap g_map;
@@ -518,6 +526,7 @@ void loadTelemetryMap() {
     g_map.offRedline = ini(L"Telemetry", L"Redline", 0);
     g_map.offGear = ini(L"Telemetry", L"Gear", 0);
     g_map.offThrottle = ini(L"Telemetry", L"Throttle", 0);
+    g_map.offBrake = ini(L"Telemetry", L"Brake", 0);
     g_map.offWheel0 = ini(L"Telemetry", L"WheelSpeed0", 0);
     g_map.offSlip0 = ini(L"Telemetry", L"WheelSlip0", 0);
     g_map.wheelStride = ini(L"Telemetry", L"WheelStride", 0);
@@ -540,7 +549,7 @@ uintptr_t resolve(const uint32_t* chain, int len) {
 }
 
 struct Telemetry {
-    float rpm, speed, idle, redline, throttle;
+    float rpm, speed, idle, redline, throttle, brake;
     uint32_t gear;
     float wheelSpeed[4], slip[4];
 };
@@ -551,27 +560,42 @@ bool readTelemetry(uintptr_t e, Telemetry& t) {
     t.redline = f(g_map.offRedline);
     if (!rd(e + g_map.offGear, &t.gear, 4)) return false;
     t.throttle = f(g_map.offThrottle);
+    t.brake = g_map.offBrake ? f(g_map.offBrake) : 0.f;
     t.rpm = f(g_map.offRpm);
     t.speed = f(g_map.offSpeed);
-    for (int i = 0; i < 4; ++i)
-        t.wheelSpeed[i] = f(g_map.offWheel0 + g_map.wheelStride * i);
+    bool haveWheel = g_map.offWheel0 != 0;
+    if (haveWheel) {
+        for (int i = 0; i < 4; ++i) {
+            float v = 0.f;
+            if (!rd(e + g_map.offWheel0 + g_map.wheelStride * i, &v, 4) || !std::isfinite(v))
+                haveWheel = false;
+            t.wheelSpeed[i] = v;
+        }
+        if (!haveWheel)
+            for (int i = 0; i < 4; ++i) t.wheelSpeed[i] = 0.f;
+    }
     if (g_map.offSlip0) {
         for (int i = 0; i < 4; ++i)
             t.slip[i] = f(g_map.offSlip0 + g_map.wheelStride * i);
-    } else {
+    } else if (haveWheel) {
         // NFS Heat stores no slip ratio: derive it from wheel speed (rad/s) and
         // car speed (m/s). Wheel radius ~0.36 m (GT-R, measured at steady speed).
         const float wheelRadius = 0.36f;
         float denom = std::fmax(std::fabs(t.speed), 1.0f);
         for (int i = 0; i < 4; ++i)
             t.slip[i] = (t.wheelSpeed[i] * wheelRadius - t.speed) / denom;
+    } else {
+        // Without wheel speeds there is no slip data (do not treat it as a
+        // locked wheel), the same rule as the NFS Unbound mod.
+        for (int i = 0; i < 4; ++i) t.slip[i] = 0.f;
     }
     // NFS Heat ranges: idle 846.768, redline 6795, gear 0=R 1=N 2=1st...,
     // speed in m/s (km/h = speed * 3.6), throttle 0..1.
     bool sane = t.idle > 300 && t.idle < 3000 && t.redline > 2000 && t.redline < 20000 &&
                 t.gear <= 10 && t.rpm > 0 && t.rpm < t.redline * 1.3f &&
                 std::isfinite(t.speed) && std::fabs(t.speed) < 150 &&
-                std::isfinite(t.throttle) && t.throttle >= -0.1f && t.throttle <= 1.1f;
+                std::isfinite(t.throttle) && t.throttle >= -0.1f && t.throttle <= 1.1f &&
+                (!g_map.offBrake || (std::isfinite(t.brake) && t.brake >= -0.1f && t.brake <= 1.1f));
     return sane;
 }
 
@@ -718,8 +742,10 @@ void computeEffects(const Telemetry& t, State& s, Output& o) {
     const float limitT = t.redline * (float)c.revLimiterStart / 100.f;
     bool spinning = c.wheelspin &&
         s.spin.update(t.throttle > 0.2f && maxSpin > spinT, t.throttle > 0.1f && maxSpin > spinT * 0.5f, now, c.effectHoldMs);
+    bool braking = t.brake > 0.1f;
     bool locking = c.brakeLock &&
-        s.lock.update(speed > 3.f && s.accel < -1.f && maxLock > lockT, speed > 2.f && maxLock > lockT * 0.5f, now, c.effectHoldMs);
+        s.lock.update(braking && speed > 3.f && s.accel < -1.f && maxLock > lockT,
+                      t.brake > 0.05f && speed > 2.f && maxLock > lockT * 0.5f, now, c.effectHoldMs);
     bool limiter = s.limiter.update(t.rpm >= limitT && t.throttle > 0.5f, t.rpm >= limitT * 0.96f && t.throttle > 0.3f,
                                     now, c.effectHoldMs);
     bool accelerating = s.accelLatch.update(t.throttle > 0.1f || accelFwd > 1.0f,
@@ -795,7 +821,7 @@ void computeEffects(const Telemetry& t, State& s, Output& o) {
             }
             if (bright) setLight(c.lightLimiter, "limiter");
             else setLight(c.lightLimiterBlink, "limiter");
-        } else if (locking || decel > 1.0f) {
+        } else if (locking || braking || decel > 1.0f) {
             setLight(c.lightBrake, "brake");
         } else if (accelerating) {
             // Green at idle -> yellow at mid RPM -> red at the redline.
@@ -898,8 +924,8 @@ DWORD WINAPI worker(LPVOID) {
 
         if (g_cfg.logTelemetry && ok && now - lastTelemetryLog > 500) {
             lastTelemetryLog = now;
-            logf("%-9s %3.0f km/h rpm %4.0f/%4.0f gear %u thr %.2f acc %+5.1f slip %+.2f %+.2f %+.2f %+.2f -> R2 %02X/%u L2 %02X/%u rumble %u/%u light %s",
-                 out.why, t.speed * 3.6f, t.rpm, t.redline, t.gear, t.throttle, st.accel,
+            logf("%-9s %3.0f km/h rpm %4.0f/%4.0f gear %u thr %.2f brk %.2f acc %+5.1f slip %+.2f %+.2f %+.2f %+.2f -> R2 %02X/%u L2 %02X/%u rumble %u/%u light %s",
+                 out.why, t.speed * 3.6f, t.rpm, t.redline, t.gear, t.throttle, t.brake, st.accel,
                  t.slip[0], t.slip[1], t.slip[2], t.slip[3], out.r2.b[0], out.r2.b[3], out.l2.b[0], out.l2.b[3],
                  out.motorLeft, out.motorRight, out.lightName);
         }

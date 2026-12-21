@@ -52,7 +52,7 @@ to your DSX profile in menus, on pause and while loading.
 
 ## Install
 
-1. Download `nfsheat-dsx-0.2.0.zip` from the
+1. Download `nfsheat-dsx-0.3.0.zip` from the
    [releases page](https://github.com/Haddy18/nfsheat-dsx-mod/releases).
 2. Copy these files into `...\Need for Speed Heat\scripts\`:
    - `NFSHeatDualSenseTriggers.asi`
@@ -87,8 +87,11 @@ holds the lightbar on/off switch, brightness, the colours (`IdleColor`,
 
 The strengths are the same as in the NFS 2015 mod: trigger resistance is 1-8
 (`MinResistance`/`MaxResistance` 1..4 on R2, 1..7 on L2, wheelspin +3, wheel
-lock towards 8, shift blip 4, rev-limiter buzz 2 at 30 Hz) and the haptics use
-the same mix and intensities. `[Telemetry]` holds the NFS Heat car data map:
+lock towards 8, shift blip 4, rev-limiter buzz 2 at 30 Hz). The haptics use
+the same mix, but the rumble motors are sent to DSX as haptics with a softer
+square curve and `HapticsPercent` (`[Rumble]`, default 60; 0 = no haptics,
+100 = the same level as the rumble motors). `[Telemetry]` holds the NFS Heat
+car data map:
 
 ```ini
 [Telemetry]
@@ -100,6 +103,8 @@ Idle=-16
 Redline=-12
 Gear=80
 Throttle=16
+; optional: brake pedal 0..1; 0 = not mapped and the wheel-lock effect stays off
+Brake=0
 WheelSpeed0=-120
 WheelSlip0=0
 WheelStride=4
@@ -135,7 +140,7 @@ Full steps, the known NFS Heat anchors and the final map are in
 
 ```bash
 ./build.sh              # -> build/NFSHeatDualSenseTriggers.asi and build/NFSHeatDSXHelper.exe
-./package.sh 0.2.0      # -> dist/nfsheat-dsx-0.2.0.zip
+./package.sh 0.3.0      # -> dist/nfsheat-dsx-0.3.0.zip
 ```
 
 Needs MinGW-w64 (`x86_64-w64-mingw32-g++` and `x86_64-w64-mingw32-gcc`), for

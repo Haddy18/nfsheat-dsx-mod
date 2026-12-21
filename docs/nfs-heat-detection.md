@@ -22,6 +22,7 @@ offsets from `E` are:
 | `WheelSpeed0` | `-120` (`-0x78`) | rad/s (f32), 4 floats, stride 4 |
 | `Throttle` | `16` (`+0x10`) | 0..1 (f32) |
 | `Gear` | `80` (`+0x50`) | raw u32 (`0` = R, `1` = N, `2` = 1st, ...) |
+| `Brake` | not mapped (`0`) | 0..1 (f32), optional: wheel lock needs the brake pedal |
 
 NFS Heat has no slip ratio field (`WheelSlip0=0`). The plugin derives it as
 `(wheel[i] * 0.36 - speed) / max(|speed|, 1.0)`, with a wheel radius of 0.36 m.
@@ -78,6 +79,7 @@ at runtime before relying on them.
 | `Idle` / `Redline` | car constants (f32, whole numbers) |
 | `Gear` | gear (u32: 0=R, 1=N, 2=1st, ... 9=8th) |
 | `Throttle` | throttle 0..1 (f32) |
+| `Brake` | optional: brake pedal 0..1 (f32); `0` = not mapped and the wheel-lock effect stays off, like NFS Unbound without the brake pedal |
 | `WheelSpeed0` / `WheelSlip0` / `WheelStride` | four wheel speeds and slip ratios |
 
 The base address is the RPM address (like `E` in NFS 2015), so offsets can be

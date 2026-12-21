@@ -310,7 +310,7 @@ def cmd_fields(a):
         return struct.unpack("<f", b)[0] if b and len(b) == 4 else None
 
     fields = {"base": rpm, "rpm": 0}
-    for name in ("speed", "idle", "redline", "throttle", "wheelspeed0", "wheelslip0"):
+    for name in ("speed", "idle", "redline", "throttle", "brake", "wheelspeed0", "wheelslip0"):
         val = getattr(a, name)
         if val:
             fields[name] = int(val, 0) - rpm
@@ -344,6 +344,8 @@ def read_block(mem, e, f):
     stride = int(f.get("wheelstride", 0))
     out = dict(rpm=rf(int(f.get("rpm", 0))), speed=rf(int(f["speed"])), idle=rf(int(f["idle"])),
                redline=rf(int(f["redline"])), throttle=rf(int(f["throttle"])), gear=ru(int(f["gear"])))
+    if "brake" in f:
+        out["brake"] = rf(int(f["brake"]))
     if "wheelspeed0" in f:
         out["wheel"] = [rf(int(f["wheelspeed0"]) + stride * i) for i in range(4)]
     if "wheelslip0" in f:
@@ -354,7 +356,8 @@ def read_block(mem, e, f):
 def plausible(v):
     return (300 < v["idle"] < 3000 and 2000 < v["redline"] < 20000 and
             v["gear"] <= 10 and 0 < v["rpm"] < v["redline"] * 1.3 and
-            abs(v["speed"]) < 150 and -0.1 <= v["throttle"] <= 1.1)
+            abs(v["speed"]) < 150 and -0.1 <= v["throttle"] <= 1.1 and
+            ("brake" not in v or -0.1 <= v["brake"] <= 1.1))
 
 
 def cmd_live(a):
@@ -389,6 +392,8 @@ def cmd_live(a):
                 print("car data went away (menu/loading/car change?)")
                 break
             line = f"{v['speed'] * 3.6:7.0f}  {v['rpm']:6.0f}  {gear_name(v['gear']):>4}  {v['throttle']:.2f}"
+            if "brake" in v:
+                line += f"  {v['brake']:.2f}"
             if "wheel" in v:
                 line += "  " + " ".join(f"{w:6.1f}" for w in v["wheel"])
             if "slip" in v:
@@ -413,7 +418,8 @@ def cmd_apply(a):
     lines = []
     lines.append("Chain=" + ";".join(",".join(hex(x) if i == 0 else hex(x) for i, x in enumerate(c)) for c in chains[:16]))
     for key, fkey in (("Rpm", "rpm"), ("Speed", "speed"), ("Idle", "idle"), ("Redline", "redline"),
-                      ("Gear", "gear"), ("Throttle", "throttle"), ("WheelSpeed0", "wheelspeed0"),
+                      ("Gear", "gear"), ("Throttle", "throttle"), ("Brake", "brake"),
+                      ("WheelSpeed0", "wheelspeed0"),
                       ("WheelSlip0", "wheelslip0")):
         if fkey in f:
             lines.append(f"{key}={f[fkey]}")
@@ -478,6 +484,7 @@ def main():
     f.add_argument("--redline", required=True)
     f.add_argument("--gear", required=True)
     f.add_argument("--throttle", required=True)
+    f.add_argument("--brake")
     f.add_argument("--wheelspeed0")
     f.add_argument("--wheelslip0")
     f.add_argument("--stride", type=lambda x: int(x, 0), default=None)
