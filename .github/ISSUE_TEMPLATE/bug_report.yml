@@ -1,0 +1,74 @@
+name: Bug report
+description: The mod does not work, a log shows an error, or an effect is wrong.
+title: ""
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Send logs as text or files, not screenshots. Send both logs from the **same game session**. The README **Verify** section lists the lines a healthy session shows.
+  - type: input
+    id: game
+    attributes:
+      label: Game version and store
+      description: 'Steam or EA app. If you know the version or size of NeedForSpeedHeat.exe, add it here.'
+    validations:
+      required: true
+  - type: input
+    id: mod_version
+    attributes:
+      label: Mod version
+      description: 'From the release zip, for example 0.3.0.'
+    validations:
+      required: true
+  - type: input
+    id: dsx
+    attributes:
+      label: DSX version
+      description: 'Shown in DSX. 3.2 or newer is required.'
+    validations:
+      required: true
+  - type: dropdown
+    id: controller
+    attributes:
+      label: Controller
+      options:
+        - DualSense
+        - DualSense Edge
+        - DualShock 4
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: 'What you expected and what you saw. Say if haptics work, if triggers work, and if any other mod is installed.'
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Close the game and delete both logs first, set `LogTelemetry=1` in `scripts\NFSHeatDualSenseTriggers.ini`, start DSX and the game, drive 2-3 minutes (accelerate, shift, brake, hit something), close the game, then send both files:
+
+        - `scripts\NFSHeatDualSenseTriggers.log` (next to `NeedForSpeedHeat.exe`)
+        - `%LOCALAPPDATA%\nfsheat-dsxhelper.log`
+
+        Paste the text or drag the files here.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: DSX is 3.2 or newer and it is running.
+          required: true
+        - label: In DSX, Settings > Networking > Mod System is on (or Incoming UDP is on).
+          required: true
+        - label: In DSX I use the Xbox or PS4 profile for NFS Heat, not a PS5 profile.
+          required: true
+        - label: Steam Input is disabled for the game.
+        - label: '`dinput8.dll` (ASI loader) is next to `NeedForSpeedHeat.exe`, and the `.asi`, helper and `.ini` are in `scripts`.'
+        - label: I deleted the old logs before the session and set LogTelemetry=1.

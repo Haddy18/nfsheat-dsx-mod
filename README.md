@@ -166,6 +166,58 @@ example: `winget install BrechtSanders.WinLibs.POSIX.UCRT`.
   every second, and sends `ResetToUserSettings` when the game closes or while
   paused, so the triggers and the lightbar go back to your DSX profile.
 
+## Contributing
+
+Bug reports, fixes, new effects and updates for other game builds are welcome.
+Open an issue before a larger change, so the approach stays in one line.
+
+### Report a bug or a mod that does not work
+
+Open an issue with the **Bug report** template. Send logs as text or files, not
+screenshots, and send both from the **same game session**:
+
+- `scripts\NFSHeatDualSenseTriggers.log` (in the game folder, next to the `.asi`)
+- `%LOCALAPPDATA%\nfsheat-dsxhelper.log`
+
+Before you start:
+
+1. Close the game and delete both log files.
+2. In `NFSHeatDualSenseTriggers.ini` set `LogTelemetry=1`.
+3. Start DSX (**Settings → Networking → Mod System** on, **Xbox** or **PS4**
+   profile for the game, not PS5), then the game.
+4. Drive 2-3 minutes: accelerate, shift, brake to a stop, hit something.
+5. Close the game and send both logs with the issue. Say the game version and
+   store, mod version, DSX version, controller model and whether Steam Input is
+   off.
+
+The [Verify](#verify) section lists the lines a healthy session shows.
+
+### Build and test
+
+```bash
+./build.sh              # -> build/...asi and build/...exe
+./package.sh 0.3.0      # -> dist/...zip (release and source)
+```
+
+Needs MinGW-w64 (`x86_64-w64-mingw32-g++` and `x86_64-w64-mingw32-gcc`), for
+example: `winget install BrechtSanders.WinLibs.POSIX.UCRT`.
+
+There is no automated test suite: the only end-to-end check is a game session
+with DSX, the logs, and the DSX **Settings → Networking** live feed.
+
+### Pull requests
+
+- One change per pull request. Say what it changes and why.
+- The car data map is `[Telemetry]` in `NFSHeatDualSenseTriggers.ini`. To find
+  or check a map, use the read-only scanners in `tools/` and follow
+  [docs/nfs-heat-detection.md](docs/nfs-heat-detection.md). A map update needs no
+  code change.
+- Play the change in game with DSX and send the logs from that session.
+- New tunables go in the `.ini` comments, the built-in defaults in the code and
+  the Settings section of this README.
+- Keep the code, comments and docs in English.
+- Contributions are MIT-licensed, like this project.
+
 ## Credits
 
 - Original mod: **kovapatrik**,
