@@ -29,7 +29,7 @@
 #include "dsx_queue.h"
 
 #ifndef NFSDST_VERSION
-#define NFSDST_VERSION "0.3.0"
+#define NFSDST_VERSION "0.3.1"
 #endif
 
 namespace {

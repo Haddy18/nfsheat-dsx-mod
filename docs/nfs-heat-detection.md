@@ -146,6 +146,11 @@ run the terminal as administrator too.
 
 ## Verified results
 
+- Build identity (December 2026): the EA app install and the Steam install
+  (build 10351341) ship the same `NeedForSpeedHeat.exe`, 336545280 bytes, SHA1
+  `7315cb351c8acf4a1afc8b44667f61a94e7ddd16`. The map in this repo applies to
+  both. The Steam hash `b6e96d23cbd9e29b7eba4078407ba94985b02d74` (336543232
+  bytes) reported on Nexus is a different build and needs its own map.
 - Speed and wheel speeds are confirmed: speed is m/s (48.8 m/s showed as
   176 km/h on the HUD) and the wheels are rad/s (wheel radius ~0.36 m at steady
   speed).

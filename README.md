@@ -140,7 +140,7 @@ Full steps, the known NFS Heat anchors and the final map are in
 
 ```bash
 ./build.sh              # -> build/NFSHeatDualSenseTriggers.asi and build/NFSHeatDSXHelper.exe
-./package.sh 0.3.0      # -> dist/nfsheat-dsx-0.3.0.zip
+./package.sh 0.3.1      # -> dist/nfsheat-dsx-0.3.1.zip
 ```
 
 Needs MinGW-w64 (`x86_64-w64-mingw32-g++` and `x86_64-w64-mingw32-gcc`), for
@@ -196,7 +196,7 @@ The [Verify](#verify) section lists the lines a healthy session shows.
 
 ```bash
 ./build.sh              # -> build/...asi and build/...exe
-./package.sh 0.3.0      # -> dist/...zip (release and source)
+./package.sh 0.3.1      # -> dist/...zip (release and source)
 ```
 
 Needs MinGW-w64 (`x86_64-w64-mingw32-g++` and `x86_64-w64-mingw32-gcc`), for
