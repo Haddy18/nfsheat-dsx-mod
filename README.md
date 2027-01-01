@@ -39,7 +39,7 @@ still, and the triggers and lightbar return to your DSX profile.
 
 ## Install
 
-1. Download `nfsheat-dsx-0.3.0.zip` from the
+1. Download `nfsheat-dsx-0.3.2.zip` from the
    [releases page](https://github.com/Haddy18/nfsheat-dsx-mod/releases).
 2. Copy these files into `...\Need for Speed Heat\scripts\`:
    `NFSHeatDualSenseTriggers.asi`, `NFSHeatDSXHelper.exe`,

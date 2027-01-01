@@ -15,6 +15,7 @@ typedef struct {
     volatile LONG heartbeat; /* plugin alive stamp, GetTickCount */
     volatile LONG connected; /* last ping result, set by the helper */
     volatile LONG haptics;   /* 1 = pad has haptics, 0 = no, -1 = unknown */
+    volatile LONG pid;       /* game process id, for exit detection */
     char entries[DSXQ_SLOTS][DSXQ_ENTRY];
 } DsxQueue;
 
