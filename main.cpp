@@ -323,6 +323,7 @@ bool open_queue() {
     g_queue->tail = 0;
     g_queue->connected = 0;
     g_queue->haptics = -1;
+    g_queue->pid = (LONG)GetCurrentProcessId();
     g_queue->heartbeat = (LONG)GetTickCount();
     return true;
 }
